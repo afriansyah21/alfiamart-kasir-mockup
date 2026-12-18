@@ -1,0 +1,357 @@
+import { useRef, useState } from 'react';
+import api, { errorMessage } from '../api/client.js';
+import { parsePrice, rupiah } from '../format.js';
+import { processProductImage } from '../utils/imageProcessor.js';
+import Modal from './Modal.jsx';
+import { useToast } from './Toast.jsx';
+import { ArrowRight, ImagePlus, Trash2 } from 'lucide-react';
+
+const LABELS = {
+  sku: 'SKU / Barcode',
+  name: 'Nama',
+  category: 'Kategori',
+  unit: 'Satuan',
+  price: 'Harga',
+  stock_alfiamart1: 'Stok Alfiamart 1',
+  stock_alfiamart2: 'Stok Alfiamart 2',
+  image_url: 'Gambar Produk',
+  description: 'Deskripsi Produk',
+};
+
+export default function ProductForm({ product, categories, onClose, onSaved }) {
+  const editing = Boolean(product);
+  const toast   = useToast();
+  const fileRef = useRef(null);
+  const [form, setForm]       = useState({
+    sku:              product?.sku              ?? '',
+    name:             product?.name             ?? '',
+    category:         product?.category         ?? 'Sembako',
+    unit:             product?.unit             ?? 'pcs',
+    price:            product ? String(product.price) : '',
+    stock_alfiamart1: product?.stock_alfiamart1 !== undefined ? String(product.stock_alfiamart1) : '1',
+    stock_alfiamart2: product?.stock_alfiamart2 !== undefined ? String(product.stock_alfiamart2) : '1',
+    image_url:        product?.image_url        ?? '',
+    description:      product?.description      ?? '',
+  });
+  const [imgInfo, setImgInfo]   = useState('');
+  const [imgBusy, setImgBusy]   = useState(false);
+  const [errors, setErrors]     = useState({});
+  const [reviewing, setReviewing] = useState(false);
+  const [busy, setBusy]         = useState(false);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  const totalStockPreview = (parseInt(form.stock_alfiamart1, 10) || 0) + (parseInt(form.stock_alfiamart2, 10) || 0);
+
+  const validate = () => {
+    const e = {};
+    if (!form.sku.trim()) e.sku = 'SKU wajib diisi';
+    if (!form.name.trim()) e.name = 'Nama produk wajib diisi';
+    if (parsePrice(form.price) === '') e.price = 'Harga wajib diisi dengan angka';
+    if (form.stock_alfiamart1.trim() === '' || isNaN(Number(form.stock_alfiamart1)) || Number(form.stock_alfiamart1) < 0) {
+      e.stock_alfiamart1 = 'Stok Alfiamart 1 minimal 0';
+    }
+    if (form.stock_alfiamart2.trim() === '' || isNaN(Number(form.stock_alfiamart2)) || Number(form.stock_alfiamart2) < 0) {
+      e.stock_alfiamart2 = 'Stok Alfiamart 2 minimal 0';
+    }
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  };
+
+  const handleImageChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImgBusy(true);
+    try {
+      const { dataUrl, sizeBytes } = await processProductImage(file);
+      setForm((f) => ({ ...f, image_url: dataUrl }));
+      setImgInfo(`${Math.round(sizeBytes / 1024)} KB (3x3)`);
+    } catch (err) {
+      toast.error(err.message || 'Gagal memproses gambar');
+    } finally {
+      setImgBusy(false);
+      e.target.value = '';
+    }
+  };
+
+  const changes = editing
+    ? Object.keys(LABELS).filter((k) => {
+        if (k === 'price') return String(parsePrice(form.price)) !== String(product.price);
+        if (k === 'stock_alfiamart1') return String(Number(form.stock_alfiamart1)) !== String(product.stock_alfiamart1 ?? 1);
+        if (k === 'stock_alfiamart2') return String(Number(form.stock_alfiamart2)) !== String(product.stock_alfiamart2 ?? 1);
+        if (k === 'image_url') return (form.image_url || '') !== (product.image_url || '');
+        if (k === 'description') return form.description.trim() !== (product.description || '');
+        return String(form[k].trim()) !== String(product[k]);
+      })
+    : [];
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const s1 = Math.max(0, parseInt(form.stock_alfiamart1, 10) || 0);
+      const s2 = Math.max(0, parseInt(form.stock_alfiamart2, 10) || 0);
+      const totalStock = s1 + s2;
+      const body = {
+        sku:              form.sku.trim(),
+        name:             form.name.trim(),
+        category:         form.category.trim() || 'Lainnya',
+        unit:             form.unit.trim() || 'pcs',
+        price:            parsePrice(form.price),
+        stock_alfiamart1: s1,
+        stock_alfiamart2: s2,
+        stock:            totalStock,
+        image_url:        form.image_url || null,
+        description:      form.description.trim() || null,
+        // Jika total stok > 0 saat edit, aktifkan kembali produk
+        ...(editing && totalStock > 0 && !product.is_active ? { is_active: true } : {})
+      };
+      if (editing) {
+        await api.patch(`/products/${product.id}`, body);
+        toast.success('Perubahan produk disimpan');
+      } else {
+        await api.post('/products', { sku: form.sku.trim(), ...body });
+        toast.success('Produk ditambahkan');
+      }
+      onSaved();
+    } catch (err) {
+      toast.error(errorMessage(err));
+      setReviewing(false);
+    } finally { setBusy(false); }
+  };
+
+  const removeProduct = async () => {
+    if (!editing || !window.confirm(`Hapus produk "${product.name}"? Riwayat transaksi lama tetap tersimpan, namun produk akan dihapus dari katalog.`)) return;
+    setBusy(true);
+    try {
+      await api.delete(`/products/${product.id}`);
+      toast.success('Produk dihapus dari katalog');
+      onSaved();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    if (!validate()) return;
+    if (editing) {
+      if (changes.length === 0) return onClose();
+      return setReviewing(true);
+    }
+    save();
+  };
+
+  const show = (k, v) => (k === 'price' ? rupiah(v) : v);
+
+  return (
+    <Modal title={editing ? 'Ubah produk' : 'Tambah produk'} onClose={onClose}>
+      {reviewing ? (
+        /* ── Pratinjau perubahan ── */
+        <div>
+          <p className="mb-4 text-sm text-[#5F6670]">
+            Periksa perubahan berikut sebelum disimpan. Harga baru langsung dipakai kasir dan katalog.
+          </p>
+          <ul className="divide-y divide-[#E3E5E8] rounded-lg border border-[#E3E5E8]">
+            {changes.map((k) => (
+              <li key={k} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <span className="text-sm font-semibold">{LABELS[k]}</span>
+                <span className="flex items-center gap-2 text-sm">
+                  {k === 'image_url' ? (
+                    <>
+                      {product[k]
+                        ? <img src={product[k]} alt="Lama" className="h-9 w-9 rounded object-cover border border-[#E2E8F0]" />
+                        : <span className="text-xs text-[#94A3B8]">Kosong</span>}
+                      <ArrowRight size={14} className="text-[#5F6670]" />
+                      {form[k]
+                        ? <img src={form[k]} alt="Baru" className="h-9 w-9 rounded object-cover border border-[#E2E8F0]" />
+                        : <span className="text-xs text-[#DC2626]">Dihapus</span>}
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-[#5F6670] line-through">{show(k, product[k])}</span>
+                      <ArrowRight size={14} className="text-[#5F6670]" />
+                      {k === 'price'
+                        ? <span className="price-tag text-lg">{show(k, parsePrice(form.price))}</span>
+                        : <strong>{String(form[k]).trim()}</strong>}
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" className="btn btn-secondary" onClick={() => setReviewing(false)} disabled={busy}>
+              Kembali
+            </button>
+            <button type="button" className="btn btn-primary" onClick={save} disabled={busy}>
+              {busy ? 'Menyimpan…' : 'Simpan perubahan'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* ── Form isi data ── */
+        <form onSubmit={submit} className="space-y-4" noValidate>
+          {/* Upload / Edit Gambar Produk 3x3 (maks 150 KB) */}
+          <div>
+            <span className="label">Gambar Produk (3x3, maks. 150 KB)</span>
+            <div className="mt-1 flex items-center gap-4">
+              <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#CBD5E1] bg-[#F8FAFC]">
+                {form.image_url ? (
+                  <img src={form.image_url} alt="Pratinjau produk" className="h-full w-full object-cover" />
+                ) : (
+                  <ImagePlus size={22} className="text-[#94A3B8]" />
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleImageChange}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={imgBusy}
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    <ImagePlus size={14} />
+                    <span>{imgBusy ? 'Memproses…' : form.image_url ? 'Edit Gambar' : 'Tambah Gambar'}</span>
+                  </button>
+                  {form.image_url && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm text-[#DC2626] hover:bg-[#FEF2F2]"
+                      onClick={() => { setForm((f) => ({ ...f, image_url: '' })); setImgInfo(''); }}
+                    >
+                      <Trash2 size={14} />
+                      <span>Hapus</span>
+                    </button>
+                  )}
+                </div>
+                <p className="hint text-[11px]">
+                  {imgInfo
+                    ? `Ukuran hasil: ${imgInfo}`
+                    : 'Otomatis crop 3x3 & kompres ke ≤ 150 KB.'}
+                </p>
+              </div>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="sku" className="label">SKU / barcode produk</label>
+            <input
+              id="sku"
+              className="field"
+              value={form.sku}
+              onChange={set('sku')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !editing) {
+                  e.preventDefault();
+                  document.getElementById('pname')?.focus();
+                }
+              }}
+              autoFocus={!editing}
+              autoComplete="off"
+              placeholder="Scan barcode atau masukkan SKU"
+            />
+            {!editing && <p className="hint mt-1">Scan barcode; nilainya disimpan sebagai SKU unik produk.</p>}
+            {errors.sku && <p className="error-text mt-1">{errors.sku}</p>}
+          </div>
+          <div>
+            <label htmlFor="pname" className="label">Nama produk</label>
+            <input id="pname" className="field" value={form.name} onChange={set('name')} autoFocus={editing} />
+            {errors.name && <p className="error-text mt-1">{errors.name}</p>}
+          </div>
+          <div>
+            <label htmlFor="description" className="label">Deskripsi produk (opsional)</label>
+            <textarea
+              id="description"
+              rows={2}
+              className="field py-2 text-sm"
+              value={form.description}
+              onChange={set('description')}
+              placeholder="Contoh: Beras pulen kualitas premium kemasan 5 kg..."
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="category" className="label">Kategori</label>
+              <input id="category" className="field" list="category-list" value={form.category} onChange={set('category')} />
+              <datalist id="category-list">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+            </div>
+            <div>
+              <label htmlFor="unit" className="label">Satuan</label>
+              <input id="unit" className="field" value={form.unit} onChange={set('unit')} />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="price" className="label">Harga (rupiah)</label>
+            <input id="price" className="field" inputMode="numeric" value={form.price} onChange={set('price')} placeholder="cth: 68000" />
+            {errors.price
+              ? <p className="error-text mt-1">{errors.price}</p>
+              : <p className="hint mt-1">Hanya angka.</p>}
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#475569]">Stok per Cabang Toko</span>
+              <span className="text-xs font-semibold text-[#0F172A] bg-white border border-[#CBD5E1] px-2 py-0.5 rounded">
+                Total: {totalStockPreview}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="stock_alfiamart1" className="label text-xs">Stok Alfiamart 1</label>
+                <input
+                  id="stock_alfiamart1"
+                  className="field bg-white"
+                  type="number"
+                  min="0"
+                  value={form.stock_alfiamart1}
+                  onChange={set('stock_alfiamart1')}
+                  placeholder="1"
+                />
+                {errors.stock_alfiamart1 && <p className="error-text mt-1">{errors.stock_alfiamart1}</p>}
+              </div>
+              <div>
+                <label htmlFor="stock_alfiamart2" className="label text-xs">Stok Alfiamart 2</label>
+                <input
+                  id="stock_alfiamart2"
+                  className="field bg-white"
+                  type="number"
+                  min="0"
+                  value={form.stock_alfiamart2}
+                  onChange={set('stock_alfiamart2')}
+                  placeholder="1"
+                />
+                {errors.stock_alfiamart2 && <p className="error-text mt-1">{errors.stock_alfiamart2}</p>}
+              </div>
+            </div>
+            <p className="hint text-[11px]">Total stok otomatis dijumlahkan dari kedua cabang.</p>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            {editing ? (
+              <button
+                type="button"
+                className="btn btn-secondary text-[#DC2626] hover:bg-[#FEF2F2]"
+                onClick={removeProduct}
+                disabled={busy}
+              >
+                <Trash2 size={15} />
+                <span>Hapus Produk</span>
+              </button>
+            ) : <span />}
+            <div className="flex gap-2">
+              <button type="button" className="btn btn-secondary" onClick={onClose}>Batal</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {editing ? 'Tinjau perubahan' : busy ? 'Menyimpan…' : 'Tambah produk'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}

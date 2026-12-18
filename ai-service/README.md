@@ -1,0 +1,311 @@
+# Layanan AI SRC Alfiamart
+
+**Status.** Bentuk request dan response sesuai kontrak (`app/schemas.py`).
+
+- Bila `BACKEND_URL` dan `SERVICE_API_KEY` terisi, `tanya_produk` dan `ubah_harga` memakai data produk asli dari Express
+  (pembatalan harga juga memakai riwayat harga; lihat [Jawaban chat per intent](#jawaban-chat-per-intent)). Angka
+  ringkasan (`/v1/summaries`) dihitung dari transaksi dan riwayat harga asli, jawaban `cek_penjualan` serta
+  `analisis_bisnis` dari transaksi asli (lihat [Ringkasan dari data asli](#ringkasan-dari-data-asli) dan
+  [Chat penjualan dari data asli](#chat-penjualan-dari-data-asli)).
+- Teks ringkasan dan jawaban penjualan ditulis LLM (Gemini) bila `LLM_API_KEY` diisi; bila kunci kosong, LLM gagal, atau
+  jawabannya ditolak penjaga, template dipakai (`fallback: true`).
+- `tanya_panduan` dijawab RAG FAQ bila `RAG_ENABLED=true` (butuh juga `LLM_API_KEY` dan index FAQ yang cocok); bila LLM
+  gagal, isi potongan FAQ teratas yang dikirim (`fallback: true`). Bila RAG nonaktif, embedding gagal, atau tidak ada
+  potongan yang cukup mirip, bot membalas penunjuk ke dokumen FAQ (`FAQ_URL`).
+- `di_luar_konteks` dan pesan yang ditolak pengaman topik (`app/domain_guard.py`) dijawab penolakan sopan.
+- Tanpa backend, layanan memakai data contoh (`USE_SAMPLE_DATA=true`) atau menjawab `fallback: true` tanpa angka (lihat
+  [Sumber data](#sumber-data)).
+
+Intent pesan ditebak **model intent** (TF-IDF + Logistic Regression, model 13 Des: akurasi test 86,2%, macro-F1 0,859)
+bila `model/intent_model.joblib` ada.
+Penjelasan model, hasil evaluasi, dan cara melatih ulang ada di [`training/README.md`](training/README.md).
+
+## Menjalankan di lokal
+
+Butuh Python 3.11 atau lebih baru.
+
+```bash
+cd ai-service
+python -m venv .venv
+.venv\Scripts\activate          # Windows (PowerShell)
+# source .venv/bin/activate     # Mac/Linux
+python -m pip install -r requirements-dev.txt
+copy .env.example .env          # Windows; Mac/Linux: cp .env.example .env
+python -m uvicorn app.main:app --reload --port 8000
+```
+
+Di Windows 11, selalu jalankan lewat `python -m` (Smart App Control bisa memblokir `pip.exe`, `pytest.exe`, dan `uvicorn.exe`).
+
+Bila backend Express tidak ikut dijalankan di laptop, isi `USE_SAMPLE_DATA=true` di `.env` supaya chatbot memakai data
+contoh. Tanpa itu, pertanyaan yang butuh data dijawab "Data belum bisa diambil" (lihat [Sumber data](#sumber-data)).
+
+- Cek hidup: http://localhost:8000/health (`llm: aktif` berarti kunci Gemini terpasang)
+- Dokumentasi dan uji coba (Swagger): http://localhost:8000/docs. Klik endpoint, lalu "Try it out", isi kolom `x-internal-key` dengan nilai `INTERNAL_API_KEY` di `.env`.
+- Tes otomatis: `python -m pytest`. Tes memakai LLM tiruan dan **tidak pernah memanggil Gemini asli**, supaya kuota harian tidak habis.
+
+## Struktur
+
+| File | Isi | Materi |
+|---|---|---|
+| `app/main.py` | Membuat aplikasi, mendaftarkan endpoint, `/health`, aturan global di Swagger | Sesi 1, 5 |
+| `app/schemas.py` | **Kontrak dalam bentuk kode**: semua bentuk request dan response | Sesi 2a, 2b, 3 |
+| `app/errors.py` | Format error amplop, termasuk mengganti 422 bawaan FastAPI menjadi 400 | Sesi 2c |
+| `app/security.py` | Pemeriksaan `X-Internal-Key` | Sesi 5 |
+| `app/periods.py` | Nama periode (`kemarin`, `minggu_lalu`, ...) menjadi rentang waktu WIB | Sesi 3 |
+| `app/chat_flow.py` | Alur `/v1/chat`: tebak intent, ambil data, susun jawaban per intent | AE-1 |
+| `app/data_client.py` | Data produk, riwayat harga, dan item transaksi dari Express (`/export/*`), data contoh, atau "data tidak tersedia" (lihat [Sumber data](#sumber-data)) | – |
+| `app/fakta.py` | Mesin fakta: angka ringkasan penjualan dan perubahan harga dihitung dari data asli (lihat [Ringkasan dari data asli](#ringkasan-dari-data-asli)), juga perbandingan dua periode untuk chat | – |
+| `app/jawab_penjualan.py` | Jawaban chat `cek_penjualan` dan `analisis_bisnis` dari data asli (lihat [Chat penjualan dari data asli](#chat-penjualan-dari-data-asli)) | – |
+| `app/request_context.py` | Jejak log (`trace`) dan anggaran waktu ambil data untuk satu permintaan | – |
+| `app/product_match.py` | Mencocokkan tulisan owner ("gula") dengan nama produk ("Gula pasir 1 kg") | AE-1 |
+| `app/stub.py` | Aturan kata kunci, jawaban contoh penjualan (khusus data contoh), dan simulasi gangguan. **Bagian yang nanti diganti** | – |
+| `app/routers/chat.py` | `POST /v1/chat` | Sesi 2 |
+| `app/routers/summaries.py` | `GET /v1/summaries` | Sesi 3 |
+| `app/config.py` | Membaca `.env`. Layanan menolak jalan kalau `INTERNAL_API_KEY` kosong atau masih teks contoh; `STUB_SCENARIOS` mati bila tidak diisi | Sesi 5 |
+| `app/llm_client.py` | **Satu-satunya pintu ke Gemini.** Batas 8 detik dengan `asyncio.wait_for`, tanpa retry, tidak pernah melempar error | Eksperimen Gemini |
+| `app/guard.py` | Penjaga output LLM: buang markdown, potong panjang, cek angka asing dan angka wajib | Eksperimen Gemini |
+| `app/ringkasan.py` | Fakta dari kode menjadi teks LLM; template bila LLM gagal atau ditolak penjaga | Sesi 3 |
+| `app/intent_model.py` | Memuat model intent dari `model/intent_model.joblib`; tanpa file, aturan kata kunci di `stub.py` dipakai | AE-1 |
+| `app/entities.py` | Pengambil entitas: harga, periode, cabang (dipakai di `chat_flow.py`) | AE-1 |
+| `app/rag.py` | RAG FAQ untuk `tanya_panduan`: cari potongan `knowledge/faq/*.md` yang paling mirip, lalu LLM menulis jawaban lewat penjaga. Nonaktif bawaan (`RAG_ENABLED=false`) | AE-4 |
+| `app/domain_guard.py` | Pengaman topik sesudah model intent: pesan tanpa kata khas intentnya ditolak sebagai di luar konteks | AE-5 |
+| `training/` | Skrip training, evaluasi entitas, laporan hasil, dan README model intent | AE-1 |
+| `tests/` | Tes kontrak, periode, pengaturan, klien LLM, ringkasan, jawaban chat penjualan, model intent, entitas, pencocokan produk, dan alur chat | Semua |
+
+## Endpoint
+
+| Endpoint | Kunci | Keterangan |
+|---|---|---|
+| `GET /health` | Tidak | Untuk Render dan pengecekan sebelum demo |
+| `POST /v1/chat` | `X-Internal-Key` | Satu pintu untuk semua pesan owner |
+| `GET /v1/summaries?type=sales\|price_changes&period=kemarin` | `X-Internal-Key` | Kartu ringkasan di dasbor |
+
+Stub memilih intent dengan aturan kata kunci sementara, misalnya:
+
+| Contoh pesan | Intent | Yang muncul |
+|---|---|---|
+| "harga beras berapa?" | `tanya_produk` | `sources` produk |
+| "naikin harga gula jadi 18rb" | `ubah_harga` | `action: price_proposal` |
+| "batalin perubahan harga telur" | `ubah_harga` | `action: price_revert` |
+| "omzet kemarin berapa?" | `cek_penjualan` | – |
+| "kenapa omzet turun?" | `analisis_bisnis` | – |
+| "cara impor CSV gimana?" | `tanya_panduan` | `sources` panduan |
+| "bikinin pantun" | `di_luar_konteks` | Penolakan sopan |
+
+## Menguji gangguan (untuk Express)
+
+Kirim header `X-Stub-Scenario` (aktif bila `STUB_SCENARIOS=true`):
+
+| Nilai | Yang terjadi | Yang seharusnya dilakukan Express |
+|---|---|---|
+| `fallback` | 200, `fallback: true` (simulasi LLM gagal) | Tampilkan `reply` seperti biasa |
+| `no_data` | 200, `fallback: true`, tanpa angka; ringkasan `facts: null` | Tampilkan `reply`/`text`; sembunyikan kotak angka |
+| `slow` | Baru menjawab setelah 20 detik | Berhenti menunggu di detik 15, tampilkan jawaban cadangan sendiri |
+| `unavailable` | 503 `MODEL_UNAVAILABLE` | Tampilkan "Asisten sedang bersiap, coba lagi" |
+| `crash` | 500 `INTERNAL_ERROR` | Tampilkan jawaban cadangan, catat di log |
+
+## Yang nanti diganti (kontrak tetap sama)
+
+| Sekarang (stub) | Nanti |
+|---|---|
+| `stub_classify()` | **Sudah:** `classify()` memakai model intent bila `model/intent_model.joblib` ada (Rafiq, lihat `training/README.md`) |
+| `build_chat_data()` | **Sudah:** pindah ke `app/chat_flow.py`. `tanya_produk`, `ubah_harga`, `tanya_panduan`, `di_luar_konteks` memakai data asli (Rafiq). `cek_penjualan` dan `analisis_bisnis` memakai data transaksi asli + LLM lewat `app/jawab_penjualan.py` (Septian); `sample_reply_penjualan()` tinggal untuk data contoh |
+| `build_summary()` | **Sudah** untuk data asli: `app/fakta.py` + LLM (tanpa pandas). `build_summary()` tetap dipakai untuk data contoh dan skenario uji. Cache ringkasan ada di Express |
+| `/health` → `model_intent: "stub"` | **Sudah:** `"loaded"` setelah model dimuat |
+
+## Jawaban chat per intent
+
+| Intent | Data | Jawaban |
+|---|---|---|
+| `tanya_produk` | `/export/products` | Harga dan stok per cabang. Bila beberapa produk cocok ("gula"), semuanya ditampilkan |
+| `ubah_harga` | `/export/products` | `price_proposal` (harga lama dari database, harga baru dari pesan). Bertanya balik bila produk tidak ketemu, lebih dari satu produk cocok, atau harga tidak disebut. Peringatan bila perubahan lebih dari 50% |
+| `ubah_harga` dengan "batal"/"kembalikan" | `/export/price-history` | `price_revert` untuk perubahan **terakhir yang belum dibatalkan**, sama dengan aturan `POST /price-history/{id}/revert` |
+| `tanya_panduan` | `knowledge/faq/*.md` | Bila `RAG_ENABLED=true`: jawaban dari potongan FAQ yang paling mirip (RAG, `app/rag.py`), dengan `sources` potongan yang dipakai. Tidak ketemu, nonaktif, atau gagal: tautan `FAQ_URL` |
+| `di_luar_konteks` | – | Penolakan sopan |
+| `cek_penjualan`, `analisis_bisnis` | `/export/transactions` | Omzet, transaksi, perubahan, per cabang, dan produk terlaris dari data asli; analisis dan prediksi ditambah pembanding dan saran (lihat [Chat penjualan dari data asli](#chat-penjualan-dari-data-asli)). Dengan data contoh: jawaban contoh |
+
+AI tidak pernah mengubah harga: owner menyimpan usulan lewat pratinjau di dasbor.
+
+## Sumber data
+
+Variabel `.env` untuk data asli:
+
+| Variabel | Contoh | Keterangan |
+|---|---|---|
+| `BACKEND_URL` | `http://localhost:3000/api/v1` | Alamat API Express untuk `/export/*` |
+| `SERVICE_API_KEY` | – | Sama dengan `SERVICE_API_KEY` di `.env` backend. Jangan di-commit |
+| `USE_SAMPLE_DATA` | `false` | `true` = pakai **data contoh** bila `BACKEND_URL`/`SERVICE_API_KEY` kosong. Hanya untuk laptop tanpa backend; **jangan `true` di server**. Bawaan `false` |
+| `DATA_TIMEOUT_SECONDS` | `5` | Batas **total** ambil data dalam satu permintaan, termasuk satu kali ulang. Gagal atau lambat = jawaban `fallback: true` tanpa angka |
+| `FAQ_URL` | – | Tautan dokumen FAQ untuk `tanya_panduan` (cadangan RAG) |
+| `RAG_ENABLED` | `false` | `true` = `tanya_panduan` dijawab RAG FAQ. Butuh `LLM_API_KEY` dan `knowledge/faq_index.npz` |
+| `EMBEDDING_MODEL` | `gemini-embedding-2` | Model embedding. Harus sama dengan model saat index dibuat |
+| `EMBEDDING_DIM` | `768` | Panjang vektor embedding. Harus sama dengan index |
+| `RAG_MIN_SCORE` | `0.7` | Skor kemiripan minimum; di bawahnya bot membalas tautan FAQ |
+
+Sumber data dipilih sekali, saat data pertama kali dibutuhkan, dan dicatat di log:
+
+| Kondisi | Sumber | Akibat untuk owner |
+|---|---|---|
+| `BACKEND_URL` dan `SERVICE_API_KEY` terisi | **Backend** (`BackendData`) | Harga, stok, usulan harga, dan angka ringkasan dari data toko. Bila data gagal diambil, ringkasan `facts: null`, `fallback: true` |
+| Salah satu kosong, `USE_SAMPLE_DATA=true` | **Data contoh** (`SampleData`) | Harga, stok, penjualan, dan ringkasan memakai angka contoh. Log memberi peringatan |
+| Salah satu kosong, `USE_SAMPLE_DATA=false` (bawaan) | **Data tidak tersedia** (`UnavailableData`) | `tanya_produk`, `ubah_harga`, `cek_penjualan`, dan `analisis_bisnis` dijawab "Data belum bisa diambil" (`fallback: true`, tanpa angka); ringkasan `facts: null`, `fallback: true`. Log memberi peringatan |
+
+Aturan pengambilan data dari Express:
+
+- Semua pengambilan data dalam satu permintaan berbagi batas `DATA_TIMEOUT_SECONDS` (5 detik), termasuk percobaan ulang.
+- Timeout, status 5xx, atau 429 diulang **satu kali** bila sisa waktu masih minimal 1 detik. Status 4xx lain dan
+  balasan yang formatnya salah tidak diulang.
+- Daftar produk disimpan sementara selama 10 detik untuk pertanyaan harga dan stok. Usulan ubah harga selalu mengambil
+  data segar, jadi harga lama di usulan selalu harga terbaru.
+- `/export/transactions` dan `/export/price-history` untuk ringkasan diambil berhalaman (`limit=5000`, halaman 1, 2,
+  dan seterusnya) sampai semua baris periode terkumpul. Lebih dari 20 halaman dianggap data tidak tersedia, karena
+  fakta tidak boleh dihitung dari data sebagian. Batas `from` dan `to` dikirim dalam WIB dengan milidetik
+  (`2026-12-08T23:59:59.999+07:00`) dan inklusif di kedua ujung.
+
+## Ringkasan dari data asli
+
+Berlaku bila sumber datanya backend (`BACKEND_URL` dan `SERVICE_API_KEY` terisi). Angka dihitung kode di
+`app/fakta.py`; LLM hanya menulis kalimatnya dan tetap lewat penjaga angka. Bila LLM nonaktif, gagal, atau ditolak
+penjaga, teks disusun template dari fakta yang sama (`fallback: true`). Dengan data contoh, ringkasan tetap memakai
+angka contoh dari `build_summary()`.
+
+| Kondisi | `facts` | `text` | `fallback` |
+|---|---|---|---|
+| Data ada, LLM berhasil dan lolos penjaga | angka dari data asli | tulisan LLM | `false` |
+| Data ada, LLM nonaktif, gagal, atau ditolak penjaga | angka dari data asli | template, mis. "Kemarin (8 Desember 2026) ada 3 transaksi dengan 19 item terjual, omzet Rp120.000, naik 20,0% dibanding periode sebelumnya. ..." | `true` |
+| Tidak ada transaksi atau perubahan harga di periode itu | angka 0 / daftar kosong | "Belum ada transaksi untuk kemarin, 8 Desember 2026." (tanpa LLM) | `false` |
+| Data gagal diambil (backend mati, lambat, kunci salah, isi tidak sesuai) | `null` | "Ringkasan belum tersedia karena data belum bisa diambil. ..." (tanpa LLM) | `true` |
+
+**Definisi metrik penjualan** (perlu dikonfirmasi dengan Fadhillah):
+
+- Omzet (`revenue`) = jumlah `subtotal` item dari transaksi yang **tidak dibatalkan**.
+- Transaksi (`transactions`) = jumlah `transaction_id` unik. Item terjual (`total_items`) = jumlah `qty`.
+- Per cabang (`by_branch`) selalu berisi `alfiamart1` dan `alfiamart2`, bernilai 0 bila cabang itu tidak punya penjualan.
+- Produk terlaris (`top_products`): 5 produk teratas menurut `qty`; bila seri, omzet lebih besar dulu, lalu nama. Nama
+  diambil dari transaksi terbaru produk itu.
+- Persen perubahan omzet (`revenue_change_pct`) dibanding **periode pembanding**, dibulatkan 1 desimal, dan `null` bila
+  omzet pembanding 0 atau data pembanding gagal diambil:
+
+| Periode | Pembanding |
+|---|---|
+| `kemarin` | hari sebelumnya |
+| `minggu_lalu`, `bulan_lalu` | minggu atau bulan sebelumnya, utuh |
+| `hari_ini` | kemarin sampai jam yang sama |
+| `minggu_ini`, `7_hari_terakhir` | rentang yang sama, mundur 7 hari |
+| `bulan_ini` | bulan lalu dari tanggal 1 sampai tanggal dan jam yang sama, paling jauh akhir bulan lalu (31 Maret 10.00 dibanding 1 sampai 28/29 Februari) |
+
+**Aturan perubahan harga** (perlu dikonfirmasi dengan Iqbal untuk kartu dasbor): yang dihitung adalah perubahan
+**bersih per produk** dalam periode.
+
+- Baris pembuatan produk lewat impor (`old_price` null, `source` `import`) diabaikan, karena seed dan impor CSV membuat
+  satu baris seperti itu per produk. Produk yang dibuat manual tetap dihitung sebagai produk baru (`old_price: null`).
+- Per produk, harga lama diambil dari perubahan pertama dan harga baru dari perubahan terakhir di periode itu. Produk
+  yang harganya kembali sama (misalnya diubah lalu dibatalkan di hari yang sama) tidak dicantumkan.
+- `items` urut dari perubahan terbaru, paling banyak 20; `changes_count` = jumlah semua produk yang berubah. Waktu
+  ditulis dalam WIB.
+
+**Batasan:** data diambil per item transaksi lewat export, jadi periode panjang dengan data yang banyak (misalnya
+`bulan_ini` di toko yang ramai) bisa melewati batas 5 detik dan dijawab "Ringkasan belum tersedia".
+
+## Chat penjualan dari data asli
+
+Berlaku untuk `cek_penjualan` dan `analisis_bisnis` bila sumber datanya backend. Angka dihitung kode dengan mesin fakta
+yang sama dengan kartu ringkasan (`app/fakta.py`); LLM hanya menulis kalimatnya dan tetap lewat penjaga angka
+(`app/jawab_penjualan.py`). Dengan data contoh, jawabannya tetap jawaban contoh (`sample_reply_penjualan()`).
+
+**Membaca pesan dilakukan kode, bukan LLM.** Periode dan cabang diambil `extract_entities` (kamus + regex di
+`app/entities.py`). Mode ditentukan berurutan:
+
+| Mode | Kapan | Isi jawaban |
+|---|---|---|
+| prediksi | Periode `besok`, `minggu_depan`, `bulan_depan`, atau pesan memuat kata prediksi, perkiraan, ramalan, proyeksi, estimasi, besok, atau lusa | Kalimat pertama selalu "Prediksi penjualan belum tersedia." (dari kode). Lanjutannya isi analisis untuk periode pengganti, diawali "Sebagai gambaran, ..." |
+| analisis | Intent `analisis_bisnis` | Isi biasa, ditambah omzet periode pembanding, perubahan omzet per cabang, sampai 2 produk yang jumlah terjualnya paling naik dan 2 yang paling turun, dan satu saran yang dipilih kode |
+| biasa | Intent `cek_penjualan` | Jumlah transaksi, item terjual, omzet, perubahan omzet, omzet per cabang, dan sampai 3 produk terlaris |
+
+- **Periode bawaan** bila pesan tidak menyebut periode: `hari_ini` untuk `cek_penjualan`, `7_hari_terakhir` untuk
+  `analisis_bisnis`. Jawaban selalu menyebut periode dan tanggalnya.
+- **Prediksi** memakai periode pengganti: `minggu_depan` dan `besok` menjadi `7_hari_terakhir`, `bulan_depan` menjadi
+  `bulan_ini`, kata prediksi tanpa periode menjadi `7_hari_terakhir`, dan kata prediksi dengan periode yang sudah ada
+  ("perkiraan omzet bulan ini") tetap memakai periode itu.
+- **Fokus cabang** ("cabang 2", "toko 1", "alfiamart 2"): baris transaksi di kedua periode disaring ke cabang itu
+  sebelum dihitung, jadi omzet, persen perubahan, dan produk hanya untuk cabang itu.
+- **Sama dengan kartu:** tanpa fokus cabang, angkanya sama persis dengan `GET /v1/summaries?type=sales` untuk periode
+  yang sama, dan template `cek_penjualan` sama dengan teks template kartu ringkasan.
+- **Saran** (analisis dan prediksi) dipilih kode dari data: bila ada cabang yang omzetnya turun, saran meminta
+  memperhatikan cabang dengan penurunan terbesar; bila tidak, menjaga stok produk terlaris. Saran tidak memuat angka
+  baru, dan LLM hanya boleh memakai saran ini.
+
+**Privasi.** Untuk chat penjualan (`cek_penjualan` dan `analisis_bisnis`), pesan owner tidak dikirim ke Gemini
+(keputusan tim: yang dikirim hanya angka agregat). Gemini hanya menerima DATA (fakta agregat yang sudah ditulis kode)
+dan tugas yang dipilih kode. Pengecualian di layanan ini: bila RAG aktif, pesan `tanya_panduan` dikirim ke Gemini (untuk
+embedding dan penulisan jawaban), sesuai keputusan tim 9 Des (lihat [`training/README.md`](training/README.md)). Pesan
+intent lain tidak pernah dikirim ke Gemini. Log chat penjualan mencatat satu baris per jawaban:
+intent, mode, periode, cabang, jumlah baris, status LLM, dan `fallback`, tanpa pesan owner, angka bisnis, atau nama
+produk.
+
+| Kondisi | `reply` | `fallback` |
+|---|---|---|
+| LLM berhasil dan lolos penjaga | tulisan LLM | `false` |
+| LLM nonaktif, gagal, atau ditolak penjaga | template dari fakta yang sama, mis. "Kemarin (8 Desember 2026) ada 3 transaksi dengan 19 item terjual, omzet Rp120.000, naik 20,0% dibanding periode sebelumnya. ..." | `true` |
+| Tidak ada transaksi di periode itu | "Belum ada transaksi untuk hari ini, 9 Desember 2026." (tanpa LLM; dengan fokus cabang "Belum ada transaksi di Alfiamart 2 untuk ...") | `false` |
+| Data periode utama gagal diambil | "Data belum bisa diambil saat ini. ..." (tanpa LLM) | `true` |
+| Hanya data periode pembanding gagal diambil | jawaban tetap ada, tanpa persen perubahan; analisis menyebut data periode sebelumnya belum tersedia | sesuai LLM |
+| Periode pembanding berhasil diambil tetapi tanpa transaksi (di cabang fokus, bila ada) | jawaban tetap ada, tanpa persen perubahan; analisis dan prediksi menulis "Periode sebelumnya (...) belum ada transaksi, jadi belum bisa dibandingkan." tanpa omzet pembanding, perubahan per cabang, dan produk paling naik atau turun; saran menjaga stok produk terlaris | sesuai LLM |
+
+Template tidak diberi catatan "(Asisten AI sedang terbatas, ...)", karena UI chat sudah menampilkan label "Jawaban
+cadangan" bila `fallback: true`. Catatan itu hanya untuk skenario uji `X-Stub-Scenario: fallback`.
+
+**Contoh kalimat** yang lolos pengaman topik saat ini. Pesan penjualan harus memuat kata dagang seperti omzet,
+penjualan, transaksi, atau cabang; tanpa itu, pesan ditolak sebagai di luar konteks (`app/domain_guard.py`).
+
+| Pesan | Intent (model) | Mode, periode, cabang |
+|---|---|---|
+| "omzet hari ini berapa?" | `cek_penjualan` | biasa, `hari_ini` |
+| "omzet cabang 2 kemarin berapa?" | `cek_penjualan` | biasa, `kemarin`, Alfiamart 2 |
+| "berapa transaksi minggu ini?" | `cek_penjualan` | biasa, `minggu_ini` |
+| "penjualan toko 1 bulan lalu berapa?" | `cek_penjualan` | biasa, `bulan_lalu`, Alfiamart 1 |
+| "kenapa omzet kemarin naik?" | `analisis_bisnis` | analisis, `kemarin` |
+| "kenapa omzet turun?" | `analisis_bisnis` | analisis, `7_hari_terakhir` (bawaan) |
+| "prediksi omzet minggu depan?" | `analisis_bisnis` | prediksi, `7_hari_terakhir` |
+| "perkiraan omzet bulan depan?" | `analisis_bisnis` | prediksi, `bulan_ini` |
+
+**Batasan.**
+
+- Penjualan per produk belum dijawab spesifik: "berapa gula terjual kemarin?" dijawab dengan ringkasan penjualan
+  kemarin. Produk hanya disebut bila muncul sebagai produk terlaris atau sebagai perubahan jumlah terjual terbesar.
+- Prediksi belum ada. Yang diberikan adalah gambaran tren dari periode terakhir.
+- Sama dengan ringkasan, periode panjang dengan data banyak bisa melewati batas 5 detik dan dijawab "Data belum bisa
+  diambil".
+
+## LLM: diagnosis dan pemanasan
+
+- **Pesan error konfigurasi.** Bila Gemini menolak karena kunci, model, atau parameter salah (kode 400, 401, 403, 404),
+  baris log `llm gagal kategori=konfigurasi ...` ikut memuat pesan dari Google (maksimal 200 karakter), misalnya
+  `pesan=API key not valid. Please pass a valid API key.` Pesan itu tidak memuat isi prompt. Kategori lain (kuota,
+  server, lambat, jaringan) tetap tanpa pesan.
+- **Identitas kunci saat menyala.** Baris log `LLM aktif, ...` memuat panjang `LLM_API_KEY` dan 3 karakter pertamanya,
+  misalnya `kunci 53 karakter, awalan AQ.`, supaya kunci yang terpotong saat ditempel di Render langsung terlihat.
+  Bagian kunci lainnya tidak pernah dicatat.
+- **Pemanasan.** Setiap kali instance menyala dan LLM aktif, layanan mengirim satu panggilan Gemini kecil di latar
+  belakang (batas 20 detik, terpisah dari batas 8 detik untuk owner), supaya panggilan pertama owner tidak kena koneksi
+  yang masih dingin. Startup dan `/health` tidak menunggunya. Hasilnya satu baris: `llm pemanasan ok detik=...` atau
+  `llm pemanasan gagal kategori=... detik=...`. Satu panggilan ini ikut terhitung di kuota Gemini harian.
+
+## Aturan
+
+- `.env` tidak boleh di-commit (sudah ada di `.gitignore`). Bagikan `INTERNAL_API_KEY` ke Ammar lewat chat pribadi.
+- Di server publik, isi `STUB_SCENARIOS=false` dan `USE_SAMPLE_DATA=false`.
+- Setiap baris log membawa `trace=`: `session_id` untuk chat, `ringkasan-<type>-<period>` untuk ringkasan. Isi pesan
+  owner, prompt, jawaban LLM, kunci, dan isi pesan exception tidak dicatat.
+- Mengubah `app/schemas.py` berarti mengubah kontrak. Menambah field opsional aman; mengganti nama atau menghapus field harus disepakati dulu dengan Ammar.
+- CORS sengaja tidak diaktifkan: layanan ini hanya dipanggil Express, tidak pernah dari browser.
+
+## Masih perlu disepakati
+
+- Asumsi periode dengan Fadhillah: minggu dimulai Senin, "7 hari terakhir" termasuk hari ini.
+- Definisi metrik dan periode pembanding ringkasan dengan Fadhillah, dan aturan perubahan harga untuk kartu dasbor
+  dengan Iqbal (lihat [Ringkasan dari data asli](#ringkasan-dari-data-asli)).
+- Periode bawaan chat penjualan, kata penanda prediksi, dan aturan saran dengan Fadhillah (lihat
+  [Chat penjualan dari data asli](#chat-penjualan-dari-data-asli)).
+- Batas tunggu Express 15 detik dengan Ammar.
+- Permintaan ke FS: stok per cabang di `/export/products`, cabang per transaksi di `/export/transactions`, endpoint baru `/export/price-history`, dan nama cabang yang tampil ke owner.

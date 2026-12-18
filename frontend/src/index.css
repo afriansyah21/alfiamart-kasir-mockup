@@ -1,0 +1,484 @@
+@import "tailwindcss";
+
+/*
+  TOKEN DESAIN — SRC Alfiamart
+  Modern Minimarket POS & Management System
+  - Merah brand dominan (#D6212A)
+  - Aksen kuning lembut (#FFC72C / #FFE894) untuk highlight/tag aksen
+  - Tipografi harga bersih, modern, tegas tanpa background blok kuning norak
+*/
+@theme {
+  --font-sans:  "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-tag:   "Barlow Condensed", "Arial Narrow", sans-serif;
+
+  /* Merek */
+  --color-brand:        #D6212A;   /* merah utama */
+  --color-brand-press:  #B51A22;   /* merah hover/tekan */
+  --color-brand-light:  #FDECEC;   /* latar merah tipis */
+
+  /* Teks */
+  --color-ink:          #111827;   /* teks utama deep slate */
+  --color-slate:        #64748B;   /* teks sekunder neutral */
+
+  /* Permukaan */
+  --color-surface:      #F8FAFC;   /* latar halaman segar & clean */
+  --color-card:         #FFFFFF;
+  --color-line:         #E2E8F0;
+
+  /* Aksen Kuning (Soft & Modern, bukan blok norak) */
+  --color-accent-amber: #F59E0B;
+  --color-accent-gold:  #FFC72C;
+  --color-accent-light: #FFFBEB;
+
+  /* Status */
+  --color-ok:           #10B981;   /* emerald */
+  --color-ok-light:     #ECFDF5;
+  --color-bad:          #EF4444;   /* rose red */
+  --color-bad-light:    #FEF2F2;
+
+  /* Fokus */
+  --color-focus:        #D6212A;
+
+  /* Radius */
+  --radius-sm:   6px;
+  --radius-md:   10px;
+  --radius-lg:   16px;
+  --radius-xl:   20px;
+  --radius-full: 9999px;
+}
+
+/* ------------------------------------------------------------------ */
+/*  BASE                                                                */
+/* ------------------------------------------------------------------ */
+html {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+body { font-family: var(--font-sans); font-size: 14.5px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+
+@media (max-width: 639px) {
+  .field,
+  input.field,
+  select.field,
+  textarea.field {
+    font-size: 16px;
+  }
+
+  .btn-icon {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------ */
+/*  LABEL HARGA ELEGAN (HILANGKAN BLOK KUNING NORAK)                   */
+/*  Sekarang menggunakan tipografi tegas, bersih, dan modern              */
+/* ------------------------------------------------------------------ */
+.price-tag {
+  font-family: var(--font-tag);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #D6212A;
+  background: transparent;
+  padding: 0;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.price-tag-badge {
+  font-family: var(--font-tag);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #B45309;
+  background: #FEF3C7;
+  border: 1px solid #FDE68A;
+  border-radius: 6px;
+  padding: 0.1rem 0.5rem;
+}
+
+/* ------------------------------------------------------------------ */
+/*  TOMBOL & KONTROL                                                    */
+/* ------------------------------------------------------------------ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: var(--radius-md);
+  padding: 0.55rem 1.15rem;
+  font-weight: 600;
+  font-size: 0.88rem;
+  border: 1px solid transparent;
+  cursor: pointer;
+  min-height: 42px;
+  transition: all 0.15s ease-in-out;
+  white-space: nowrap;
+}
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn-primary {
+  background: linear-gradient(135deg, #E02831 0%, #C71923 100%);
+  color: #ffffff;
+  border: 1px solid #B51A22;
+  box-shadow: 0 1px 2px rgba(214, 33, 42, 0.2);
+}
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #C71923 0%, #A91018 100%);
+  box-shadow: 0 4px 8px rgba(214, 33, 42, 0.25);
+  transform: translateY(-0.5px);
+}
+
+.btn-secondary {
+  background: #ffffff;
+  color: #334155;
+  border: 1px solid #CBD5E1;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: #F8FAFC;
+  border-color: #94A3B8;
+  color: #0F172A;
+}
+
+.btn-danger {
+  background: #FFF1F2;
+  color: #BE123C;
+  border: 1px solid #FECDD3;
+}
+.btn-danger:hover:not(:disabled) {
+  background: #FFE4E6;
+  border-color: #FDA4AF;
+}
+
+.btn-sm {
+  padding: 0.35rem 0.75rem;
+  min-height: 34px;
+  font-size: 0.82rem;
+  border-radius: var(--radius-sm);
+}
+
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-md);
+  width: 36px;
+  height: 36px;
+  border: 1px solid #E2E8F0;
+  background: #ffffff;
+  cursor: pointer;
+  color: #475569;
+  transition: all 0.15s;
+}
+.btn-icon:hover:not(:disabled) {
+  background: #F1F5F9;
+  color: #0F172A;
+  border-color: #CBD5E1;
+}
+
+/* ------------------------------------------------------------------ */
+/*  FORM FIELD                                                          */
+/* ------------------------------------------------------------------ */
+.field {
+  width: 100%;
+  border: 1.5px solid #E2E8F0;
+  border-radius: var(--radius-md);
+  padding: 0.55rem 0.85rem;
+  background: #ffffff;
+  min-height: 42px;
+  font-size: 0.92rem;
+  color: #0F172A;
+  transition: all 0.15s;
+}
+.field:focus {
+  border-color: #D6212A;
+  box-shadow: 0 0 0 3px rgba(214, 33, 42, 0.12);
+  outline: none;
+}
+.field:disabled { background: #F1F5F9; color: #94A3B8; }
+
+select.field {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2.5rem;
+  cursor: pointer;
+  background-color: #ffffff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.85rem center;
+  background-size: 16px 16px;
+  font-weight: 500;
+}
+select.field:hover:not(:disabled) {
+  border-color: #CBD5E1;
+  background-color: #F8FAFC;
+}
+select.field:focus {
+  background-color: #ffffff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23D6212A' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+select.field:disabled {
+  cursor: not-allowed;
+  background-color: #F1F5F9;
+}
+
+.label { display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.35rem; color: #1E293B; }
+.hint  { color: #64748B; font-size: 0.8rem; }
+.error-text { color: #DC2626; font-size: 0.83rem; }
+
+/* ------------------------------------------------------------------ */
+/*  CHIPS KATEGORI                                                      */
+/* ------------------------------------------------------------------ */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.4rem 0.95rem;
+  border-radius: var(--radius-full);
+  font-size: 0.84rem;
+  font-weight: 600;
+  border: 1px solid #E2E8F0;
+  background: #ffffff;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 36px;
+  transition: all 0.15s;
+}
+.chip:hover {
+  border-color: #CBD5E1;
+  background: #F8FAFC;
+  color: #0F172A;
+}
+.chip-active {
+  background: #D6212A;
+  color: #ffffff;
+  border-color: #D6212A;
+  box-shadow: 0 2px 4px rgba(214, 33, 42, 0.25);
+}
+.chip-active:hover {
+  background: #B51A22;
+  color: #ffffff;
+  border-color: #B51A22;
+}
+
+/* ------------------------------------------------------------------ */
+/*  HEADER DAN NAVBAR                                                   */
+/* ------------------------------------------------------------------ */
+.top-bar {
+  background: #D6212A;
+  border-bottom: 3px solid #FFC72C; /* Aksen kuning minimarket di garis bawah */
+  color: #fff;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+.top-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: url("/Pola Batik Merah Putih Ornamental.png");
+  background-size: cover;
+  background-position: center 20%;
+  opacity: 0.15;
+  pointer-events: none;
+  z-index: 0;
+}
+.top-bar > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ------------------------------------------------------------------ */
+/*  KARTU PRODUK                                                        */
+/* ------------------------------------------------------------------ */
+.product-card {
+  background: #ffffff;
+  border: 1px solid #E2E8F0;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+.product-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px -4px rgba(15, 23, 42, 0.08);
+  border-color: #CBD5E1;
+}
+
+.img-placeholder {
+  background: #F1F5F9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  color: #64748B;
+  position: relative;
+}
+
+/* ------------------------------------------------------------------ */
+/*  STATUS BADGE                                                        */
+/* ------------------------------------------------------------------ */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--radius-full);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.badge-pending  { background: #FEF3C7; color: #92400E; border: 1px solid #FDE68A; }
+.badge-ok       { background: #DCFCE7; color: #166534; border: 1px solid #BBF7D0; }
+.badge-fail     { background: #FEE2E2; color: #991B1B; border: 1px solid #FECACA; }
+
+/* ------------------------------------------------------------------ */
+/*  BOTTOM BAR & SHEET KASIR                                            */
+/* ------------------------------------------------------------------ */
+.cart-bar {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 30;
+  background: #1E293B;
+  border-top: 3px solid #FFC72C;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1.25rem;
+  gap: 0.75rem;
+  min-height: 64px;
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.15);
+}
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(15, 23, 42, 0.6);
+  backdrop-filter: blur(2px);
+}
+.sheet {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 50;
+  background: #ffffff;
+  border-radius: 20px 20px 0 0;
+  max-height: 88vh;
+  overflow-y: auto;
+  box-shadow: 0 -10px 25px rgba(0, 0, 0, 0.2);
+}
+.sheet-handle {
+  width: 44px;
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: #CBD5E1;
+  margin: 0.75rem auto 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*  NAV TAB BAWAH (Mobile)                                              */
+/* ------------------------------------------------------------------ */
+.tab-bar {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 20;
+  background: #ffffff;
+  border-top: 1px solid #E2E8F0;
+  display: flex;
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.04);
+}
+.tab-bar a, .tab-bar button {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #64748B;
+  min-height: 58px;
+  text-decoration: none;
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.15s;
+}
+.tab-bar a.active-tab, .tab-bar button.active-tab {
+  color: #D6212A;
+  position: relative;
+}
+.tab-bar a.active-tab::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 32px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: #D6212A;
+}
+
+/* ------------------------------------------------------------------ */
+/*  ANIMASI REDUCED MOTION                                              */
+/* ------------------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+@media print {
+  @page {
+    size: 58mm auto;
+    margin: 0;
+  }
+
+  html,
+  body {
+    width: 58mm;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body > #root {
+    display: none !important;
+  }
+
+  #receipt-print {
+    display: block !important;
+    position: static;
+    width: 100%;
+    max-width: 54mm;
+    margin: 0 auto;
+    padding: 2mm;
+    box-sizing: border-box;
+    background: #fff;
+    color: #000;
+    font-family: Arial, sans-serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

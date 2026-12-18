@@ -1,0 +1,228 @@
+"""Satu-satunya pintu ke LLM (Gemini) di layanan AI.
+
+Aturan modul ini (hasil eksperimen langkah 2 dan 3):
+- Semua panggilan LLM lewat sini, termasuk embedding untuk RAG FAQ (embed()). File lain tidak boleh meng-import
+  google.genai.
+- Batas waktu ditegakkan di sini dengan asyncio.wait_for. JANGAN isi timeout di http_options:
+  SDK mengubahnya menjadi header X-Server-Timeout, dan server Gemini menolak nilai di bawah 10 detik.
+- Tidak pernah melempar error ke pemanggil. Gagal = text None + kategori, lalu pemanggil memakai template.
+- Tidak mengulang permintaan. Kuota habis tidak pulih dengan dicoba ulang, dan batas 8 detik akan habis.
+- Isi prompt dan jawaban tidak dicatat di log (kontrak 3.6). Yang dicatat: kategori, waktu, jumlah token, dan untuk
+  kategori konfigurasi saja, pesan error dari Google (menjelaskan kunci, model, atau parameter yang salah).
+- Pemanasan (pemanasan()): satu panggilan kecil di latar belakang saat layanan menyala, supaya panggilan pertama owner
+  tidak kena batas 8 detik karena koneksi ke Gemini masih dingin (temuan Render 9 Des: 8,56 detik).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from google import genai
+from google.genai import errors, types
+
+from . import request_context
+from .config import settings
+
+logger = logging.getLogger("ai-service.llm")
+
+MAKS_PESAN_ERROR = 200          # pesan error Google di log dipotong sampai 200 karakter
+PEMANASAN_BATAS_S = 20.0        # batas pemanasan sendiri; bukan batas 8 detik untuk permintaan owner
+PEMANASAN_MAKS_TOKEN = 64       # cukup longgar: pada model dengan thinking, token berpikir ikut dihitung di batas output
+PEMANASAN_ATURAN = "Balas dengan satu kata: ok."
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    text: str | None  # None berarti gagal; pemanggil memakai template
+    category: str     # ok | kosong | nonaktif | kuota | konfigurasi | server | lambat | jaringan
+    seconds: float
+
+    @property
+    def ok(self) -> bool:
+        return self.text is not None
+
+
+@dataclass(frozen=True)
+class EmbedResult:
+    values: list[float] | None  # None berarti gagal; RAG memakai jalur cadangan
+    category: str               # sama dengan LLMResult.category
+    seconds: float
+
+    @property
+    def ok(self) -> bool:
+        return self.values is not None
+
+
+def classify_error(e: BaseException) -> str:
+    """Kelompokkan error supaya log-nya jelas. Bagi owner, semuanya berujung ke template."""
+    if isinstance(e, errors.APIError):  # Gemini sempat menjawab, tapi dengan error
+        if e.code == 429:
+            return "kuota"          # RESOURCE_EXHAUSTED: kuota per menit/hari habis
+        if e.code in (400, 401, 403, 404):
+            return "konfigurasi"    # kunci/model/parameter salah: developer harus memperbaiki
+        return "server"             # 5xx: masalah di sisi Google
+    # asyncio.wait_for melempar TimeoutError. Pustaka HTTP internal SDK (httpx2) juga punya kelas
+    # ...Timeout, jadi cukup kenali dari namanya tanpa meng-import pustaka itu.
+    if "Timeout" in type(e).__name__:
+        return "lambat"
+    return "jaringan"
+
+
+def pesan_konfigurasi(e: BaseException) -> str:
+    """Pesan error dari Google untuk kategori konfigurasi, satu baris dan paling panjang 200 karakter.
+
+    Contoh: "API key not valid. Please pass a valid API key." Pesan ini menjelaskan kunci, model, atau parameter yang
+    salah, tidak memuat isi prompt. Yang diambil hanya atribut `message` APIError, bukan str(e) yang memuat seluruh
+    balasan JSON. Kategori lain (kuota, server, lambat, jaringan) tidak memakai fungsi ini.
+    """
+    pesan = getattr(e, "message", None)
+    if not isinstance(pesan, str) or not pesan.strip():
+        return "-"
+    return " ".join(pesan.split())[:MAKS_PESAN_ERROR]
+
+
+def _jejak(trace: str) -> str:
+    """' trace=...' untuk isi pesan log, HANYA bila konteks permintaan tidak punya jejak (mis. saat pemanasan).
+
+    Di dalam permintaan, format log (app/main.py) sudah mencetak trace=<session_id atau ringkasan-...> di setiap baris,
+    jadi menuliskannya lagi di isi pesan membuat trace tercatat dua kali.
+    """
+    return f" trace={trace}" if request_context.trace.get() == "-" else ""
+
+
+class LLMClient:
+    """Dibuat sekali saat layanan menyala, lalu dipakai bersama (tidak membuka koneksi baru tiap panggilan)."""
+
+    def __init__(self, api_key: str, model: str, thinking: str = "", timeout_s: float = 8.0, client: Any = None):
+        self.model = model
+        self.thinking = thinking.strip().upper()
+        self.timeout_s = timeout_s
+        # `client` hanya diisi di tes (client tiruan). Tanpa kunci, LLM nonaktif dan layanan memakai template.
+        self._client = client if client is not None else (genai.Client(api_key=api_key) if api_key else None)
+
+    @property
+    def enabled(self) -> bool:
+        return self._client is not None
+
+    def _config(self, system_instruction: str, max_output_tokens: int) -> types.GenerateContentConfig:
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,  # aturan tetap
+            temperature=0.3,                        # rendah: kalimat stabil, cocok untuk menyalin fakta
+            max_output_tokens=max_output_tokens,    # rem panjang jawaban dan biaya
+        )
+        if self.thinking:  # menulis ulang fakta tidak butuh "berpikir" panjang
+            config.thinking_config = types.ThinkingConfig(thinking_level=self.thinking)
+        return config
+
+    async def write(
+        self, system_instruction: str, content: str, *, max_output_tokens: int = 512, trace: str = "-",
+        timeout_s: float | None = None,
+    ) -> LLMResult:
+        """Minta LLM menulis teks.
+
+        `trace` dipakai untuk jejak di log bila konteks permintaan tidak punya jejak (lihat _jejak).
+        `timeout_s` mengganti batas bawaan (LLM_TIMEOUT_SECONDS) untuk panggilan ini saja; hanya dipakai pemanasan.
+        """
+        if not self.enabled:
+            return LLMResult(None, "nonaktif", 0.0)
+        batas = self.timeout_s if timeout_s is None else timeout_s
+        start = time.perf_counter()
+        try:
+            response = await asyncio.wait_for(
+                self._client.aio.models.generate_content(
+                    model=self.model, contents=content, config=self._config(system_instruction, max_output_tokens)
+                ),
+                timeout=batas,
+            )
+        except Exception as e:  # noqa: BLE001 - sengaja semua: owner harus tetap dapat jawaban
+            seconds = time.perf_counter() - start
+            category = classify_error(e)
+            # Pesan Google hanya untuk kategori konfigurasi: tanpa itu, "kode=400" saja tidak menjelaskan apa yang salah.
+            pesan = f" pesan={pesan_konfigurasi(e)}" if category == "konfigurasi" else ""
+            logger.warning("llm gagal%s kategori=%s jenis=%s kode=%s detik=%.2f%s",
+                           _jejak(trace), category, type(e).__name__, getattr(e, "code", None), seconds, pesan)
+            return LLMResult(None, category, seconds)
+
+        seconds = time.perf_counter() - start
+        text = (response.text or "").strip()
+        if not text:
+            logger.warning("llm kosong%s detik=%.2f", _jejak(trace), seconds)
+            return LLMResult(None, "kosong", seconds)
+        usage = response.usage_metadata
+        logger.info("llm ok%s detik=%.2f token_masuk=%s token_keluar=%s", _jejak(trace), seconds,
+                    getattr(usage, "prompt_token_count", None), getattr(usage, "candidates_token_count", None))
+        return LLMResult(text, "ok", seconds)
+
+    async def embed(self, text: str, *, model: str, dimensi: int, timeout_s: float) -> EmbedResult:
+        """Ubah satu teks menjadi vektor embedding (dipakai RAG FAQ, app/rag.py).
+
+        Satu teks per panggilan, supaya hasilnya pasti satu vektor (model embedding multimodal bisa menggabungkan
+        beberapa bagian menjadi satu vektor). Aturan sama dengan write(): batas waktu lewat asyncio.wait_for, tanpa
+        percobaan ulang, tidak pernah melempar error, dan isi teks tidak dicatat di log.
+        """
+        if not self.enabled:
+            return EmbedResult(None, "nonaktif", 0.0)
+        start = time.perf_counter()
+        try:
+            response = await asyncio.wait_for(
+                self._client.aio.models.embed_content(
+                    model=model, contents=text, config=types.EmbedContentConfig(output_dimensionality=dimensi)
+                ),
+                timeout=timeout_s,
+            )
+            embeddings = response.embeddings or []
+            if len(embeddings) != 1 or not embeddings[0].values:
+                raise ValueError(f"jumlah embedding {len(embeddings)}, seharusnya 1")
+            values = [float(v) for v in embeddings[0].values]
+        except Exception as e:  # noqa: BLE001 - sengaja semua: RAG punya jalur cadangan
+            seconds = time.perf_counter() - start
+            category = "konfigurasi" if isinstance(e, ValueError) else classify_error(e)
+            pesan = f" pesan={pesan_konfigurasi(e)}" if category == "konfigurasi" else ""
+            logger.warning("embedding gagal kategori=%s jenis=%s kode=%s detik=%.2f%s",
+                           category, type(e).__name__, getattr(e, "code", None), seconds, pesan)
+            return EmbedResult(None, category, seconds)
+        seconds = time.perf_counter() - start
+        logger.info("embedding ok detik=%.2f dimensi=%d", seconds, len(values))
+        return EmbedResult(values, "ok", seconds)
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aio.aclose()
+
+
+async def pemanasan(llm: LLMClient) -> None:
+    """Satu panggilan Gemini kecil saat layanan menyala (dijalankan di latar belakang oleh lifespan di app/main.py).
+
+    Batasnya PEMANASAN_BATAS_S (20 detik), bukan batas 8 detik untuk owner, karena panggilan pertama setelah instance
+    menyala memang lambat. Isi panggilan dan jawabannya tidak dicatat; hasilnya satu baris "llm pemanasan ...".
+    Tujuannya koneksi dan inisialisasi, bukan isi jawaban: kategori "kosong" (Gemini menjawab sukses tanpa teks) dicatat
+    sebagai ok dengan penanda jawaban=kosong. Kategori lain selain ok dicatat gagal.
+    Tidak pernah melempar error (kecuali CancelledError saat layanan berhenti), jadi tidak memengaruhi layanan.
+    """
+    mulai = time.perf_counter()
+    try:
+        hasil = await llm.write(PEMANASAN_ATURAN, "ok", max_output_tokens=PEMANASAN_MAKS_TOKEN, trace="pemanasan",
+                                timeout_s=PEMANASAN_BATAS_S)
+    except Exception as e:  # noqa: BLE001 - LLMClient.write tidak melempar error, tetapi pemanasan tetap tidak boleh gagal
+        logger.warning("llm pemanasan gagal kategori=%s detik=%.2f", classify_error(e), time.perf_counter() - mulai)
+        return
+    if hasil.ok:
+        logger.info("llm pemanasan ok detik=%.2f", hasil.seconds)
+    elif hasil.category == "kosong":
+        logger.info("llm pemanasan ok detik=%.2f jawaban=kosong", hasil.seconds)
+    else:
+        logger.warning("llm pemanasan gagal kategori=%s detik=%.2f", hasil.category, hasil.seconds)
+
+
+_llm: LLMClient | None = None
+
+
+def get_llm() -> LLMClient:
+    """Dependency FastAPI. Di tes, fungsi ini diganti dengan LLM tiruan lewat app.dependency_overrides."""
+    global _llm
+    if _llm is None:
+        _llm = LLMClient(settings.llm_api_key, settings.llm_model, settings.llm_thinking, settings.llm_timeout_s)
+    return _llm
