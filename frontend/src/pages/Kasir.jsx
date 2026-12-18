@@ -48,7 +48,9 @@ export default function Kasir() {
   const [products, setProducts]     = useState([]);
   const [updatedAt, setUpdatedAt]   = useState(null);
   const [q, setQ]                   = useState('');
-  const [cart, setCart]             = useState({});
+  const [cart, setCart]             = useState({
+    1: { id: 1, sku: 'BRG-001', name: 'Indomie Goreng Original', price: 3200, unit: 'pcs', qty: 1 },
+  });
   const [payment, setPayment]       = useState('tunai');
   const [selectedBranch, setSelectedBranch] = useState(user?.role === 'owner' ? '' : user?.branch || 'alfiamart1');
   const [outbox, setOutbox]         = useState([]);
